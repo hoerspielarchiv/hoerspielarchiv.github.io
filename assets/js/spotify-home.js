@@ -89,15 +89,18 @@
   let coverFetchTimes = [];
   let coverTimer = null;
 
-  // Shared persistent audio engine (NEVER destroyed on view navigation)
-  let activeAudio = new Audio();
+  // Shared persistent audio engine (NEVER destroyed or swapped on view navigation / track change)
+  const activeAudio = new Audio();
   activeAudio.preload = 'auto';
-  let preloadAudio = new Audio();
+  activeAudio.playsInline = true;
+  activeAudio.setAttribute('playsinline', '');
+  // Silent HTTP cache warmer only — NEVER played or swapped into activeAudio (Android autoplay unlock is per element)
+  const preloadAudio = new Audio();
   preloadAudio.preload = 'auto';
-  let preloadedUrl = null;
-  let preloadedIndex = -1;
+  let nextPrepared = null;
+  let preloadingKey = null;
+  let isAdvancing = false;
   let activeBlobUrl = null;
-  let preloadBlobUrl = null;
   let currentTrack = null;
   let currentPlaylist = [];
   let currentIndex = -1;
@@ -637,6 +640,18 @@
     });
   }
 
+  function updateMediaSessionPosition() {
+    if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
+    if (!activeAudio.duration || !isFinite(activeAudio.duration) || activeAudio.duration <= 0) return;
+    try {
+      navigator.mediaSession.setPositionState({
+        duration: activeAudio.duration,
+        playbackRate: activeAudio.playbackRate || 1,
+        position: Math.max(0, Math.min(activeAudio.duration, activeAudio.currentTime || 0))
+      });
+    } catch (_) {}
+  }
+
   function updateMediaSession() {
     if (!('mediaSession' in navigator) || !currentTrack) return;
     try {
@@ -646,9 +661,13 @@
         album: currentTrack.album || currentTrack.showName || 'Hörspielarchiv',
         artwork: [{ src: new URL(currentTrack.cover || 'assets/icons/icon-192.png', location.href).href, sizes: '512x512' }]
       });
-      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+      navigator.mediaSession.playbackState = (isPlaying || isAdvancing || shouldBePlaying) ? 'playing' : 'paused';
       navigator.mediaSession.setActionHandler('play', () => togglePlay());
-      navigator.mediaSession.setActionHandler('pause', () => { shouldBePlaying = false; activeAudio.pause(); });
+      navigator.mediaSession.setActionHandler('pause', () => {
+        shouldBePlaying = false;
+        isAdvancing = false;
+        activeAudio.pause();
+      });
       navigator.mediaSession.setActionHandler('previoustrack', () => {
         if (currentIndex > 0) playFromList(currentPlaylist, currentIndex - 1);
         else seekSafe(0);
@@ -656,49 +675,69 @@
       navigator.mediaSession.setActionHandler('nexttrack', () => {
         if (currentIndex < currentPlaylist.length - 1) playFromList(currentPlaylist, currentIndex + 1);
       });
+      navigator.mediaSession.setActionHandler('seekbackward', (details) => {
+        seekSafe((activeAudio.currentTime || 0) - (details.seekOffset || 15));
+      });
+      navigator.mediaSession.setActionHandler('seekforward', (details) => {
+        seekSafe((activeAudio.currentTime || 0) + (details.seekOffset || 15));
+      });
+      navigator.mediaSession.setActionHandler('seekto', (details) => {
+        if (typeof details.seekTime === 'number') seekSafe(details.seekTime);
+      });
     } catch (_) {}
+  }
+
+  function revokeNextPrepared() {
+    if (nextPrepared && nextPrepared.isBlob && nextPrepared.src) {
+      try { URL.revokeObjectURL(nextPrepared.src); } catch (_) {}
+    }
+    nextPrepared = null;
+    preloadingKey = null;
   }
 
   function preloadNextTrack() {
     const nextIdx = currentIndex + 1;
     if (!currentPlaylist || nextIdx >= currentPlaylist.length) {
-      preloadedUrl = null;
-      preloadedIndex = -1;
+      revokeNextPrepared();
       return;
     }
     const next = currentPlaylist[nextIdx];
-    if (!next || !next.url) return;
+    if (!next || !next.url) {
+      revokeNextPrepared();
+      return;
+    }
     const targetUrl = next.url;
-    if (preloadedIndex === nextIdx && preloadedUrl === targetUrl) return;
-    preloadedUrl = targetUrl;
-    preloadedIndex = nextIdx;
+    const key = `${nextIdx}:${targetUrl}`;
+    if ((nextPrepared && nextPrepared.index === nextIdx && nextPrepared.url === targetUrl) || preloadingKey === key) return;
 
-    const applyPreload = (src, isBlob) => {
-      if (preloadedIndex !== nextIdx || preloadedUrl !== targetUrl) {
-        if (isBlob && src) try { URL.revokeObjectURL(src); } catch (_) {}
-        return;
-      }
-      if (preloadBlobUrl && preloadBlobUrl !== src) {
-        try { URL.revokeObjectURL(preloadBlobUrl); } catch (_) {}
-        preloadBlobUrl = null;
-      }
-      if (isBlob) preloadBlobUrl = src;
-      try {
-        preloadAudio.src = src;
-        preloadAudio.load();
-      } catch (_) {}
-    };
+    revokeNextPrepared();
+    preloadingKey = key;
 
     if (window.ArchivOffline && window.ArchivOffline.isDownloaded(targetUrl)) {
-      window.ArchivOffline.getPlaybackUrl(targetUrl).then((res) => applyPreload(res.src, res.isBlob));
+      window.ArchivOffline.getPlaybackUrl(targetUrl).then((res) => {
+        if (preloadingKey !== key || currentIndex + 1 !== nextIdx || !currentPlaylist[nextIdx] || currentPlaylist[nextIdx].url !== targetUrl) {
+          if (res && res.isBlob && res.src) {
+            try { URL.revokeObjectURL(res.src); } catch (_) {}
+          }
+          return;
+        }
+        nextPrepared = { index: nextIdx, url: targetUrl, src: res.src, isBlob: Boolean(res.isBlob) };
+      }).catch(() => {
+        if (preloadingKey === key) preloadingKey = null;
+      });
     } else {
-      applyPreload(targetUrl, false);
+      nextPrepared = { index: nextIdx, url: targetUrl, src: targetUrl, isBlob: false };
+      try {
+        preloadAudio.src = targetUrl;
+        preloadAudio.load();
+      } catch (_) {}
     }
   }
 
   function seekSafe(targetSec) {
     if (!currentTrack) return;
     activeAudio.currentTime = Math.max(0, Math.min(activeAudio.duration || Infinity, targetSec));
+    updateMediaSessionPosition();
   }
 
   async function playFromList(list, index = 0, seekTo = 0) {
@@ -707,6 +746,7 @@
     clearRetryTimer();
     retryCount = 0;
     shouldBePlaying = true;
+    isAdvancing = true;
     currentPlaylist = list;
     currentIndex = index;
     currentTrack = list[index];
@@ -721,18 +761,35 @@
     showLoading(currentTrack, offline ? 'Offline wird geladen…' : 'Kapitel wird geladen…');
 
     let src = currentTrack.url;
-    if (activeBlobUrl) {
-      try { URL.revokeObjectURL(activeBlobUrl); } catch (_) {}
-      activeBlobUrl = null;
-    }
-
-    if (offline) {
-      const res = await window.ArchivOffline.getPlaybackUrl(currentTrack.url);
-      src = res.src;
-      if (res.isBlob) activeBlobUrl = src;
+    if (nextPrepared && nextPrepared.index === index && nextPrepared.url === currentTrack.url) {
+      const prepared = nextPrepared;
+      nextPrepared = null;
+      preloadingKey = null;
+      if (activeBlobUrl && activeBlobUrl !== prepared.src) {
+        try { URL.revokeObjectURL(activeBlobUrl); } catch (_) {}
+      }
+      activeBlobUrl = prepared.isBlob ? prepared.src : null;
+      src = prepared.src;
+    } else {
+      if (activeBlobUrl) {
+        try { URL.revokeObjectURL(activeBlobUrl); } catch (_) {}
+        activeBlobUrl = null;
+      }
+      if (offline) {
+        const res = await window.ArchivOffline.getPlaybackUrl(currentTrack.url);
+        if (currentPlaylist !== list || currentIndex !== index || currentTrack !== list[index]) {
+          if (res && res.isBlob && res.src) {
+            try { URL.revokeObjectURL(res.src); } catch (_) {}
+          }
+          return;
+        }
+        src = res.src;
+        if (res.isBlob) activeBlobUrl = src;
+      }
     }
 
     if (!src) {
+      isAdvancing = false;
       shouldBePlaying = false;
       hideLoading();
       return;
@@ -747,11 +804,18 @@
         }
       };
       activeAudio.addEventListener('loadedmetadata', onMeta);
+    } else {
+      try { activeAudio.currentTime = 0; } catch (_) {}
     }
 
     activeAudio.play().catch((err) => {
       console.warn('Playback blocked:', err);
-      hideLoading();
+      if (shouldBePlaying && (!err || err.name !== 'NotAllowedError')) {
+        schedulePlaybackRetry();
+      } else {
+        isAdvancing = false;
+        hideLoading();
+      }
     });
 
     updateMediaSession();
@@ -761,64 +825,89 @@
   function advanceGaplessOrPlay() {
     saveHistory(true);
     const nextIdx = currentIndex + 1;
-    if (nextIdx >= currentPlaylist.length) {
+    if (!currentPlaylist || nextIdx >= currentPlaylist.length) {
+      isAdvancing = false;
       shouldBePlaying = false;
       isPlaying = false;
       syncPlayerUI();
+      updateMediaSession();
       return;
     }
 
     const nextTrack = currentPlaylist[nextIdx];
-    const nextReady = nextTrack && preloadedIndex === nextIdx && preloadAudio.readyState >= 2 && preloadAudio.src;
-    if (nextReady) {
-      // Swap buffered preloadAudio into activeAudio for reliable Android/iOS background transitions
-      clearRetryTimer();
-      retryCount = 0;
-      shouldBePlaying = true;
-
-      const oldAudio = activeAudio;
-      const oldBlob = activeBlobUrl;
-      activeAudio = preloadAudio;
-      activeBlobUrl = preloadBlobUrl;
-      preloadAudio = oldAudio;
-      preloadBlobUrl = null;
-      preloadedUrl = null;
-      preloadedIndex = -1;
-
-      try {
-        preloadAudio.pause();
-        preloadAudio.removeAttribute('src');
-        preloadAudio.load();
-      } catch (_) {}
-      if (oldBlob) {
-        try { URL.revokeObjectURL(oldBlob); } catch (_) {}
-      }
-
-      currentIndex = nextIdx;
-      currentTrack = nextTrack;
-      try { activeAudio.currentTime = 0; } catch (_) {}
-
-      $('#sp-mini-progress-fill').style.width = '0%';
-      $('#sp-np-scrub-fill').style.width = '0%';
-      $('#sp-np-cur').textContent = '0:00';
+    if (!nextTrack || !nextTrack.url) {
+      isAdvancing = false;
+      shouldBePlaying = false;
+      isPlaying = false;
       syncPlayerUI();
       updateMediaSession();
-      activeAudio.play().catch(() => {
-        playFromList(currentPlaylist, nextIdx);
-      });
-      preloadNextTrack();
       return;
     }
 
-    playFromList(currentPlaylist, nextIdx);
+    const preparedMatch = nextPrepared && nextPrepared.index === nextIdx && nextPrepared.url === nextTrack.url;
+    const offline = Boolean(window.ArchivOffline && window.ArchivOffline.isDownloaded(nextTrack.url));
+    if (offline && !preparedMatch) {
+      // Only await if offline blob wasn't pre-resolved yet
+      playFromList(currentPlaylist, nextIdx);
+      return;
+    }
+
+    // Synchronous single-element handoff on the user-unlocked activeAudio (critical for Android background playback)
+    clearRetryTimer();
+    retryCount = 0;
+    isAdvancing = true;
+    shouldBePlaying = true;
+    isPlaying = true;
+
+    let nextSrc = nextTrack.url;
+    if (preparedMatch) {
+      const prepared = nextPrepared;
+      nextPrepared = null;
+      preloadingKey = null;
+      if (activeBlobUrl && activeBlobUrl !== prepared.src) {
+        try { URL.revokeObjectURL(activeBlobUrl); } catch (_) {}
+      }
+      activeBlobUrl = prepared.isBlob ? prepared.src : null;
+      nextSrc = prepared.src;
+    } else if (activeBlobUrl) {
+      try { URL.revokeObjectURL(activeBlobUrl); } catch (_) {}
+      activeBlobUrl = null;
+    }
+
+    currentIndex = nextIdx;
+    currentTrack = nextTrack;
+
+    $('#sp-mini-progress-fill').style.width = '0%';
+    $('#sp-np-scrub-fill').style.width = '0%';
+    $('#sp-np-cur').textContent = '0:00';
+    $('#sp-np-total').textContent = currentTrack.duration ? formatTime(currentTrack.duration) : '0:00';
+
+    activeAudio.src = nextSrc;
+    try { activeAudio.currentTime = 0; } catch (_) {}
+    syncPlayerUI();
+    updateMediaSession();
+
+    activeAudio.play().catch((err) => {
+      console.warn('Next track playback failed:', err);
+      if (shouldBePlaying) {
+        schedulePlaybackRetry();
+      } else {
+        isAdvancing = false;
+        hideLoading();
+      }
+    });
+
+    preloadNextTrack();
   }
 
   function schedulePlaybackRetry() {
     if (!shouldBePlaying || !currentTrack) {
+      isAdvancing = false;
       hideLoading();
       return;
     }
     if (retryCount >= 2) {
+      isAdvancing = false;
       hideLoading();
       return;
     }
@@ -828,7 +917,11 @@
     clearRetryTimer();
     retryTimer = setTimeout(() => {
       if (!shouldBePlaying || !currentTrack) return;
-      if (!currentTrack.url) { hideLoading(); return; }
+      if (!currentTrack.url) {
+        isAdvancing = false;
+        hideLoading();
+        return;
+      }
       const onReady = () => {
         activeAudio.removeEventListener('loadedmetadata', onReady);
         if (resumeAt > 0 && activeAudio.duration && resumeAt < activeAudio.duration) {
@@ -837,7 +930,10 @@
       };
       activeAudio.addEventListener('loadedmetadata', onReady);
       activeAudio.src = activeBlobUrl || currentTrack.url;
-      activeAudio.play().catch(() => hideLoading());
+      activeAudio.play().catch(() => {
+        isAdvancing = false;
+        hideLoading();
+      });
     }, delayMs);
   }
 
@@ -851,19 +947,25 @@
     });
     audioEl.addEventListener('playing', () => {
       if (audioEl !== activeAudio) return;
+      isAdvancing = false;
       isPlaying = true;
       retryCount = 0;
       clearRetryTimer();
       hideLoading();
       syncPlayerUI();
       updateMediaSession();
+      updateMediaSessionPosition();
     });
     audioEl.addEventListener('loadedmetadata', () => {
       if (audioEl !== activeAudio || !activeAudio.duration || !isFinite(activeAudio.duration)) return;
       $('#sp-np-total').textContent = formatTime(activeAudio.duration);
+      updateMediaSessionPosition();
     });
     audioEl.addEventListener('pause', () => {
       if (audioEl !== activeAudio) return;
+      // Ignore the synthetic pause event fired right before 'ended' or during track handoff
+      // so Android does not release audio focus / suspend background playback between chapters.
+      if (audioEl.ended || isAdvancing) return;
       isPlaying = false;
       hideLoading();
       syncPlayerUI();
@@ -900,7 +1002,11 @@
   }
 
   attachAudioEvents(activeAudio);
-  attachAudioEvents(preloadAudio);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && shouldBePlaying && currentTrack && activeAudio.paused && !activeAudio.ended && !isAdvancing) {
+      activeAudio.play().catch(() => {});
+    }
+  });
   window.addEventListener('pagehide', () => saveHistory(true));
 
   async function toggleSingleTrackDownload(track, btn) {
@@ -2262,6 +2368,7 @@
       activeAudio.play().catch(() => {});
     } else {
       shouldBePlaying = false;
+      isAdvancing = false;
       activeAudio.pause();
     }
   };
