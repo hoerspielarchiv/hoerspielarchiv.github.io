@@ -2313,7 +2313,7 @@
   };
 
   // New update modal key
-  const INFO_KEY = 'archiv_info_update_v4_dismissed';
+  const INFO_KEY = 'archiv_info_update_v5_dismissed';
   try {
     if (localStorage.getItem(INFO_KEY) !== '1') openModal('sp-info-modal');
   } catch (_) {}
