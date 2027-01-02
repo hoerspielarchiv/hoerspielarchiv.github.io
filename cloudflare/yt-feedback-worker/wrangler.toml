@@ -5,7 +5,6 @@ compatibility_date = "2026-01-01"
 [vars]
 NOTIFY_EMAIL = "pdi@tuta.io"
 
-# Nach `wrangler kv namespace create YT_FEEDBACK` die erzeugte ID hier eintragen:
-# [[kv_namespaces]]
-# binding = "YT_FEEDBACK"
-# id = "DEINE_KV_NAMESPACE_ID"
+[[kv_namespaces]]
+binding = "YT_FEEDBACK"
+id = "3df747bbf73543ad8188b22bd2f1b7a3"
