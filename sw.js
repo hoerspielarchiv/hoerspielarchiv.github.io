@@ -1,5 +1,5 @@
 /* sw.js — Service Worker für das Hörspielarchiv */
-const CACHE_VERSION = 'archiv-shell-v22';
+const CACHE_VERSION = 'archiv-shell-v23';
 const OFFLINE_AUDIO_CACHE = 'archiv-offline-audio-v1';
 
 const APP_SHELL_ASSETS = [
@@ -21,6 +21,7 @@ const APP_SHELL_ASSETS = [
   './ddf/metadata.md',
   './ddf/data/episodes.json',
   './ddf/data/dr3i_episodes.json',
+  './ddf/data/youtube.json',
   './hp/index.html',
   './hp/cover.jpg',
   './hp/metadata.md',

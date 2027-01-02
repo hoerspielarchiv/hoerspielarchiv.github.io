@@ -1,0 +1,11 @@
+name = "archiv-yt-feedback"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+NOTIFY_EMAIL = "pdi@tuta.io"
+
+# Nach `wrangler kv namespace create YT_FEEDBACK` die erzeugte ID hier eintragen:
+# [[kv_namespaces]]
+# binding = "YT_FEEDBACK"
+# id = "DEINE_KV_NAMESPACE_ID"

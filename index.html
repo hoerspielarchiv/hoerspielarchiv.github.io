@@ -434,6 +434,30 @@
     </div>
   </div>
 
+  <!-- YOUTUBE FEEDBACK / NOTES MODAL -->
+  <div id="sp-yt-note-modal" class="sp-modal" role="dialog" aria-modal="true">
+    <div class="sp-modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px;gap:10px;">
+        <div style="min-width:0;flex:1;">
+          <h2 id="sp-yt-note-title" style="font-size:1.1rem;font-weight:700;line-height:1.3;"></h2>
+          <div id="sp-yt-note-sub" style="font-size:0.8rem;color:var(--sp-sub);margin-top:2px;">Status &amp; Notizen</div>
+        </div>
+        <button type="button" class="sp-icon-btn" data-close-modal="sp-yt-note-modal" aria-label="Schließen">✕</button>
+      </div>
+      <div class="sp-yt-status-pick">
+        <button type="button" class="sp-yt-btn" data-yt-modal-status="ok">✓ Funktioniert</button>
+        <button type="button" class="sp-yt-btn" data-yt-modal-status="broken">✕ Funktioniert nicht</button>
+        <button type="button" class="sp-yt-btn active" data-yt-modal-status="note">💬 Nur Notiz</button>
+      </div>
+      <textarea id="sp-yt-note-input" class="sp-yt-textarea" maxlength="500" rows="3" placeholder="Notiz oder Hinweis (z. B. Ton asynchron, schlechte Qualität, alternativer Link…)"></textarea>
+      <div style="display:flex;gap:10px;margin-top:10px;">
+        <button type="button" data-close-modal="sp-yt-note-modal" style="flex:1;height:40px;border-radius:9999px;border:1px solid #727272;font-weight:700;font-size:0.86rem;">Abbrechen</button>
+        <button id="sp-yt-note-submit" type="button" style="flex:1;height:40px;border-radius:9999px;background:var(--sp-green);color:#000;font-weight:700;font-size:0.88rem;">Speichern</button>
+      </div>
+      <div id="sp-yt-notes-list" class="sp-yt-notes-list"></div>
+    </div>
+  </div>
+
   <!-- EXPORT PROGRESS TOAST (tappable for details/cancel) -->
   <button id="sp-toast" type="button" class="sp-toast" role="status" aria-live="polite"></button>
 

@@ -64,6 +64,7 @@
     tkkg: [],
     ddf: [],
     dr3i: [],
+    ddfYoutube: { feedbackApi: '', episodes: [], audiobooks: [] },
     alf: [],
     kanguru: [],
     alster: []
@@ -561,6 +562,20 @@
             });
           }
         });
+      }
+    } catch (_) {}
+
+    // Die drei ??? YouTube uploads (redirect to YouTube + feedback/notes)
+    try {
+      const r = await fetch('ddf/data/youtube.json');
+      if (r.ok) {
+        const ytData = await r.json();
+        showData.ddfYoutube = {
+          feedbackApi: (ytData.feedbackApi || '').trim().replace(/\/+$/, ''),
+          episodes: Array.isArray(ytData.episodes) ? ytData.episodes : [],
+          audiobooks: Array.isArray(ytData.audiobooks) ? ytData.audiobooks : []
+        };
+        loadYtFeedbackRemote();
       }
     } catch (_) {}
 
@@ -1750,6 +1765,241 @@
     });
   }
 
+  const YT_FEEDBACK_STORE_KEY = 'archiv_yt_feedback_v1';
+  let ytFeedback = {};
+  let ytModalItem = null;
+  let ytModalStatus = 'note';
+
+  try {
+    ytFeedback = JSON.parse(localStorage.getItem(YT_FEEDBACK_STORE_KEY) || '{}') || {};
+  } catch (_) {
+    ytFeedback = {};
+  }
+
+  function saveYtFeedbackLocal() {
+    try { localStorage.setItem(YT_FEEDBACK_STORE_KEY, JSON.stringify(ytFeedback)); } catch (_) {}
+  }
+
+  function getYtFeedback(id) {
+    return ytFeedback[id] || { okCount: 0, brokenCount: 0, lastStatus: null, notes: [] };
+  }
+
+  async function loadYtFeedbackRemote() {
+    const api = showData.ddfYoutube?.feedbackApi;
+    if (!api) return;
+    try {
+      const r = await fetch(`${api}/api/feedback`, { cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json();
+      if (d && d.items && typeof d.items === 'object') {
+        ytFeedback = d.items;
+        saveYtFeedbackLocal();
+        if (activeShowId === 'ddf' && ddfCat === 'youtube') {
+          const tracksEl = $('#sp-series-tracks');
+          if (tracksEl) {
+            tracksEl.innerHTML = buildDdfYoutubeHTML(seriesSearch);
+            bindDdfYoutubeEvents(tracksEl);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  async function submitYtFeedback(item, status, noteText = '') {
+    if (!item || !item.id) return false;
+    const note = String(noteText || '').trim().slice(0, 500);
+    const createdAt = new Date().toISOString();
+
+    const cur = getYtFeedback(item.id);
+    const next = {
+      okCount: cur.okCount || 0,
+      brokenCount: cur.brokenCount || 0,
+      lastStatus: cur.lastStatus || null,
+      notes: Array.isArray(cur.notes) ? cur.notes.slice() : [],
+      updatedAt: createdAt
+    };
+    if (status === 'ok') { next.okCount += 1; next.lastStatus = 'ok'; }
+    else if (status === 'broken') { next.brokenCount += 1; next.lastStatus = 'broken'; }
+    if (note) {
+      next.notes.unshift({ text: note, status, createdAt });
+      next.notes = next.notes.slice(0, 30);
+    }
+    ytFeedback[item.id] = next;
+    saveYtFeedbackLocal();
+
+    const tracksEl = $('#sp-series-tracks');
+    if (tracksEl && activeShowId === 'ddf' && ddfCat === 'youtube') {
+      tracksEl.innerHTML = buildDdfYoutubeHTML(seriesSearch);
+      bindDdfYoutubeEvents(tracksEl);
+    }
+
+    const api = showData.ddfYoutube?.feedbackApi;
+    if (!api) {
+      showToast(status === 'broken' || note ? 'Lokal gespeichert (Worker-URL noch nicht gesetzt)' : 'Lokal als funktioniert markiert');
+      return true;
+    }
+
+    try {
+      const r = await fetch(`${api}/api/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: item.id, title: item.title, url: item.url, status, note })
+      });
+      if (r.ok) {
+        const d = await r.json();
+        if (d && d.item) {
+          ytFeedback[item.id] = d.item;
+          saveYtFeedbackLocal();
+          if (tracksEl && activeShowId === 'ddf' && ddfCat === 'youtube') {
+            tracksEl.innerHTML = buildDdfYoutubeHTML(seriesSearch);
+            bindDdfYoutubeEvents(tracksEl);
+          }
+        }
+        const emailed = d?.email?.sent;
+        if (status === 'broken' || note) {
+          showToast(emailed ? 'Gespeichert & per E-Mail gemeldet' : 'Feedback gespeichert');
+        } else {
+          showToast('Als funktioniert markiert');
+        }
+        return true;
+      }
+      showToast('Lokal gespeichert (Server nicht erreichbar)');
+      return false;
+    } catch (_) {
+      showToast('Lokal gespeichert (offline)');
+      return false;
+    }
+  }
+
+  function findYtItemById(id) {
+    const yt = showData.ddfYoutube || { episodes: [], audiobooks: [] };
+    return yt.episodes.find((x) => x.id === id) || yt.audiobooks.find((x) => x.id === id) || null;
+  }
+
+  function renderYtCardHTML(item) {
+    const fb = getYtFeedback(item.id);
+    const ytThumb = `https://i.ytimg.com/vi/${esc(item.youtubeId)}/hqdefault.jpg`;
+    const noteCount = Array.isArray(fb.notes) ? fb.notes.length : 0;
+    const okCls = fb.lastStatus === 'ok' ? 'is-ok' : '';
+    const brokenCls = fb.lastStatus === 'broken' ? 'is-broken' : '';
+    const mirrorsHTML = Array.isArray(item.mirrors) && item.mirrors.length
+      ? `<div class="sp-yt-mirrors">${item.mirrors.map((m) => `<a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer" class="sp-yt-mirror-chip">↗ ${esc(m.label || 'Mirror')}</a>`).join('')}</div>`
+      : '';
+    const inlineNoteHTML = item.note ? `<div class="sp-yt-note-inline">${esc(item.note)}</div>` : '';
+    const latestNoteHTML = noteCount
+      ? `<div class="sp-yt-note-inline" style="background:rgba(255,255,255,0.05);border-color:rgba(255,255,255,0.12);color:var(--sp-sub);">💬 ${esc(fb.notes[0].text)}${noteCount > 1 ? ` <span style="opacity:0.75;">(+${noteCount - 1})</span>` : ''}</div>`
+      : '';
+
+    return `<div class="sp-yt-card" data-yt-id="${esc(item.id)}">
+      <a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer" class="sp-yt-main">
+        <img class="sp-yt-cover" src="${esc(item.cover || ytThumb)}" alt="${esc(item.title)}" loading="lazy" ${imgFallbackAttr(ytThumb)} />
+        <div class="sp-yt-meta">
+          <div class="sp-yt-title">${esc(item.title)}</div>
+          <div class="sp-yt-sub">
+            <span>YouTube</span>
+            ${item.channel ? `<span>• ${esc(item.channel)}</span>` : ''}
+          </div>
+        </div>
+        <span class="sp-yt-ext" title="Auf YouTube öffnen" aria-label="Auf YouTube öffnen">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+        </span>
+      </a>
+      ${inlineNoteHTML}
+      ${mirrorsHTML}
+      ${latestNoteHTML}
+      <div class="sp-yt-actions">
+        <button type="button" class="sp-yt-btn ${okCls}" data-yt-vote="ok" data-yt-id="${esc(item.id)}">✓ Funktioniert${fb.okCount ? ` <span class="num">${fb.okCount}</span>` : ''}</button>
+        <button type="button" class="sp-yt-btn ${brokenCls}" data-yt-vote="broken" data-yt-id="${esc(item.id)}">✕ Geht nicht${fb.brokenCount ? ` <span class="num">${fb.brokenCount}</span>` : ''}</button>
+        <button type="button" class="sp-yt-btn" data-yt-open-note="${esc(item.id)}">💬 Notiz${noteCount ? ` <span class="num">${noteCount}</span>` : ''}</button>
+      </div>
+    </div>`;
+  }
+
+  function buildDdfYoutubeHTML(query = '') {
+    const yt = showData.ddfYoutube || { episodes: [], audiobooks: [] };
+    const q = String(query || '').trim().toLowerCase();
+    const match = (x) => !q || x.title.toLowerCase().includes(q) || (x.note || '').toLowerCase().includes(q) || (x.channel || '').toLowerCase().includes(q);
+    const eps = yt.episodes.filter(match);
+    const abs = yt.audiobooks.filter(match);
+    const workerHint = yt.feedbackApi
+      ? 'Klicke auf einen Eintrag, um ihn direkt auf YouTube zu öffnen. Status &amp; Notizen werden zentral gespeichert.'
+      : 'Klicke auf einen Eintrag, um ihn direkt auf YouTube zu öffnen. Feedback wird aktuell lokal gespeichert (Cloudflare-Worker-URL noch nicht in <code>ddf/data/youtube.json</code> hinterlegt).';
+
+    if (!eps.length && !abs.length) {
+      return `<div class="sp-yt-banner">${workerHint}</div><div style="padding:24px 16px;color:var(--sp-sub);font-size:0.9rem;">Keine YouTube-Einträge gefunden.</div>`;
+    }
+
+    return `
+      <div class="sp-yt-banner">${workerHint}</div>
+      ${eps.length ? `
+        <section class="sp-section" style="padding-top:4px;padding-bottom:6px;">
+          <h2 class="sp-section-title">Offizielle Folgen &amp; Specials <span class="num" style="color:var(--sp-sub);font-size:0.85rem;font-weight:500;">(${eps.length})</span></h2>
+        </section>
+        <div class="sp-yt-list">${eps.map(renderYtCardHTML).join('')}</div>
+      ` : ''}
+      ${abs.length ? `
+        <section class="sp-section" style="padding-top:10px;padding-bottom:6px;">
+          <h2 class="sp-section-title">Hörbücher (inoffiziell) <span class="num" style="color:var(--sp-sub);font-size:0.85rem;font-weight:500;">(${abs.length})</span></h2>
+        </section>
+        <div class="sp-yt-list">${abs.map(renderYtCardHTML).join('')}</div>
+      ` : ''}
+    `;
+  }
+
+  function renderYtNotesList(itemId) {
+    const listEl = $('#sp-yt-notes-list');
+    if (!listEl) return;
+    const fb = getYtFeedback(itemId);
+    const notes = Array.isArray(fb.notes) ? fb.notes : [];
+    if (!notes.length) {
+      listEl.innerHTML = `<div style="font-size:0.8rem;color:var(--sp-sub);">Noch keine Notizen vorhanden.</div>`;
+      return;
+    }
+    listEl.innerHTML = notes.map((n) => {
+      const label = n.status === 'broken' ? '✕ Geht nicht' : n.status === 'ok' ? '✓ Funktioniert' : '💬 Notiz';
+      let dateStr = '';
+      try { dateStr = new Date(n.createdAt).toLocaleDateString('de-DE'); } catch (_) {}
+      return `<div class="sp-yt-note-entry">
+        <div class="sp-yt-note-entry-meta">${label}${dateStr ? ` • ${esc(dateStr)}` : ''}</div>
+        <div>${esc(n.text)}</div>
+      </div>`;
+    }).join('');
+  }
+
+  function openYtNoteModal(item) {
+    if (!item) return;
+    ytModalItem = item;
+    ytModalStatus = 'note';
+    $('#sp-yt-note-title').textContent = item.title;
+    $('#sp-yt-note-sub').textContent = item.channel ? `YouTube • ${item.channel}` : 'YouTube • Status & Notizen';
+    $('#sp-yt-note-input').value = '';
+    document.querySelectorAll('[data-yt-modal-status]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.ytModalStatus === 'note');
+    });
+    renderYtNotesList(item.id);
+    openModal('sp-yt-note-modal');
+  }
+
+  function bindDdfYoutubeEvents(container) {
+    if (!container) return;
+    container.querySelectorAll('[data-yt-vote]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const item = findYtItemById(btn.dataset.ytId);
+        if (item) submitYtFeedback(item, btn.dataset.ytVote, '');
+      };
+    });
+    container.querySelectorAll('[data-yt-open-note]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const item = findYtItemById(btn.dataset.ytOpenNote);
+        if (item) openYtNoteModal(item);
+      };
+    });
+  }
+
   function bindSeriesTrackEvents(container, showId, list) {
     if (!container) return;
     if (showId === 'ddf') {
@@ -1783,6 +2033,7 @@
       <div class="sp-artist-tabs" role="tablist">
         <button type="button" class="sp-artist-tab ${ddfCat === 'serie' ? 'active' : ''}" data-ddf-cat="serie" role="tab">Die drei ???</button>
         <button type="button" class="sp-artist-tab ${ddfCat === 'dr3i' ? 'active' : ''}" data-ddf-cat="dr3i" role="tab">DiE DR3i</button>
+        <button type="button" class="sp-artist-tab ${ddfCat === 'youtube' ? 'active' : ''}" data-ddf-cat="youtube" role="tab">YouTube</button>
       </div>
     ` : '';
     return `
@@ -2026,22 +2277,37 @@
         <div id="sp-series-tracks" style="padding:0 8px;">${buildEpisodeTracksHTML(tracks, filtered, 'Die Alster-Detektive')}</div>
       `;
     } else if (showId === 'ddf') {
-      const list = ddfCat === 'dr3i' ? (showData.dr3i || []) : (showData.ddf || []);
-      trackListForBinding = list;
-      const q = seriesSearch.trim().toLowerCase();
-      const filtered = q ? list.filter((ep) => ep.title.toLowerCase().includes(q)) : list;
-      statsLine = ddfCat === 'dr3i' ? `DiE DR3i • ${list.length} Folgen` : `${list.length} Folgen • Archive.org`;
-      defaultPlayAction = () => {
-        if (!list.length) return;
-        if (ddfCat === 'dr3i' && list[0].tracks?.length) playFromList(list[0].tracks, 0);
-        else playFromList(list, 0);
-      };
-      bodyHTML = `
-        <div class="sp-series-search-wrap">
-          <input type="search" id="sp-series-search" class="sp-series-search" placeholder="Folge oder Nummer suchen…" value="${esc(seriesSearch)}" />
-        </div>
-        <div id="sp-series-tracks" style="padding:0 8px;">${buildDdfTracksHTML(list, filtered)}</div>
-      `;
+      if (ddfCat === 'youtube') {
+        const yt = showData.ddfYoutube || { episodes: [], audiobooks: [] };
+        statsLine = `${yt.episodes.length} Folgen • ${yt.audiobooks.length} Hörbücher • YouTube`;
+        defaultPlayAction = () => {
+          const first = yt.episodes[0] || yt.audiobooks[0];
+          if (first && first.url) window.open(first.url, '_blank', 'noopener,noreferrer');
+        };
+        bodyHTML = `
+          <div class="sp-series-search-wrap">
+            <input type="search" id="sp-series-search" class="sp-series-search" placeholder="YouTube-Folge oder Hörbuch suchen…" value="${esc(seriesSearch)}" />
+          </div>
+          <div id="sp-series-tracks">${buildDdfYoutubeHTML(seriesSearch)}</div>
+        `;
+      } else {
+        const list = ddfCat === 'dr3i' ? (showData.dr3i || []) : (showData.ddf || []);
+        trackListForBinding = list;
+        const q = seriesSearch.trim().toLowerCase();
+        const filtered = q ? list.filter((ep) => ep.title.toLowerCase().includes(q)) : list;
+        statsLine = ddfCat === 'dr3i' ? `DiE DR3i • ${list.length} Folgen` : `${list.length} Folgen • Archive.org`;
+        defaultPlayAction = () => {
+          if (!list.length) return;
+          if (ddfCat === 'dr3i' && list[0].tracks?.length) playFromList(list[0].tracks, 0);
+          else playFromList(list, 0);
+        };
+        bodyHTML = `
+          <div class="sp-series-search-wrap">
+            <input type="search" id="sp-series-search" class="sp-series-search" placeholder="Folge oder Nummer suchen…" value="${esc(seriesSearch)}" />
+          </div>
+          <div id="sp-series-tracks" style="padding:0 8px;">${buildDdfTracksHTML(list, filtered)}</div>
+        `;
+      }
     } else if (showId === 'tkkg') {
       const books = showData.tkkg || [];
       const totalCh = books.reduce((s, b) => s + (b.chapters?.length || b.chapterCount || 0), 0);
@@ -2117,9 +2383,14 @@
           tracksEl.innerHTML = buildEpisodeTracksHTML(trackListForBinding, nf, 'Die Alster-Detektive');
           bindSeriesTrackEvents(tracksEl, 'alster', trackListForBinding);
         } else if (showId === 'ddf') {
-          const nf = nq ? trackListForBinding.filter((ep) => ep.title.toLowerCase().includes(nq)) : trackListForBinding;
-          tracksEl.innerHTML = buildDdfTracksHTML(trackListForBinding, nf);
-          bindSeriesTrackEvents(tracksEl, 'ddf', trackListForBinding);
+          if (ddfCat === 'youtube') {
+            tracksEl.innerHTML = buildDdfYoutubeHTML(seriesSearch);
+            bindDdfYoutubeEvents(tracksEl);
+          } else {
+            const nf = nq ? trackListForBinding.filter((ep) => ep.title.toLowerCase().includes(nq)) : trackListForBinding;
+            tracksEl.innerHTML = buildDdfTracksHTML(trackListForBinding, nf);
+            bindSeriesTrackEvents(tracksEl, 'ddf', trackListForBinding);
+          }
         }
       };
     }
@@ -2130,7 +2401,8 @@
       root.querySelectorAll('[data-ddf-cat]').forEach((btn) => {
         btn.onclick = () => { ddfCat = btn.dataset.ddfCat; seriesSearch = ''; renderSeriesView('ddf'); };
       });
-      bindSeriesTrackEvents(tracksEl, 'ddf', trackListForBinding);
+      if (ddfCat === 'youtube') bindDdfYoutubeEvents(tracksEl);
+      else bindSeriesTrackEvents(tracksEl, 'ddf', trackListForBinding);
     }
   }
 
@@ -2467,6 +2739,29 @@
     syncOfflineUI();
     syncPlayerUI();
     syncRowDownloadButtons();
+  });
+
+  document.querySelectorAll('[data-yt-modal-status]').forEach((b) => {
+    b.onclick = () => {
+      ytModalStatus = b.dataset.ytModalStatus || 'note';
+      document.querySelectorAll('[data-yt-modal-status]').forEach((x) => {
+        x.classList.toggle('active', x === b);
+      });
+    };
+  });
+  $('#sp-yt-note-submit')?.addEventListener('click', async () => {
+    if (!ytModalItem) return;
+    const note = ($('#sp-yt-note-input')?.value || '').trim();
+    if (ytModalStatus === 'note' && !note) {
+      showToast('Bitte gib eine Notiz ein');
+      return;
+    }
+    const item = ytModalItem;
+    const status = ytModalStatus;
+    $('#sp-yt-note-input').value = '';
+    await submitYtFeedback(item, status, note);
+    renderYtNotesList(item.id);
+    if (note || status !== 'note') closeModal('sp-yt-note-modal');
   });
 
   syncOfflineUI();
