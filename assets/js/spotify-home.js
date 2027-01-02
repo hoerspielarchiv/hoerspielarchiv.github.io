@@ -1809,6 +1809,7 @@
     if (!item || !item.id) return false;
     const note = String(noteText || '').trim().slice(0, 500);
     const createdAt = new Date().toISOString();
+    const api = showData.ddfYoutube?.feedbackApi;
 
     const cur = getYtFeedback(item.id);
     const next = {
@@ -1820,7 +1821,8 @@
     };
     if (status === 'ok') { next.okCount += 1; next.lastStatus = 'ok'; }
     else if (status === 'broken') { next.brokenCount += 1; next.lastStatus = 'broken'; }
-    if (note) {
+    // Only add notes immediately when no moderation Worker is configured
+    if (note && !api) {
       next.notes.unshift({ text: note, status, createdAt });
       next.notes = next.notes.slice(0, 30);
     }
@@ -1833,7 +1835,6 @@
       bindDdfYoutubeEvents(tracksEl);
     }
 
-    const api = showData.ddfYoutube?.feedbackApi;
     if (!api) {
       showToast(status === 'broken' || note ? 'Lokal gespeichert (Worker-URL noch nicht gesetzt)' : 'Lokal als funktioniert markiert');
       return true;
@@ -1856,8 +1857,10 @@
           }
         }
         const notified = Boolean(d?.notified?.sent || d?.email?.sent);
-        if (status === 'broken' || note) {
-          showToast(notified ? 'Gespeichert & per Telegram gemeldet' : 'Feedback gespeichert');
+        if (d?.pending) {
+          showToast(notified ? 'Notiz eingereicht – wartet auf Freigabe' : 'Notiz eingereicht (Telegram nicht erreicht)');
+        } else if (status === 'broken') {
+          showToast(notified ? 'Gemeldet & per Telegram gesendet' : 'Feedback gespeichert');
         } else {
           showToast('Als funktioniert markiert');
         }
