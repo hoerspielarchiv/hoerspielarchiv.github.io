@@ -1855,9 +1855,9 @@
             bindDdfYoutubeEvents(tracksEl);
           }
         }
-        const emailed = d?.email?.sent;
+        const notified = Boolean(d?.notified?.sent || d?.email?.sent);
         if (status === 'broken' || note) {
-          showToast(emailed ? 'Gespeichert & per E-Mail gemeldet' : 'Feedback gespeichert');
+          showToast(notified ? 'Gespeichert & per Telegram gemeldet' : 'Feedback gespeichert');
         } else {
           showToast('Als funktioniert markiert');
         }

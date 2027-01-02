@@ -1,11 +1,9 @@
-// Cloudflare Worker: YouTube Feedback & E-Mail-Benachrichtigung für Hörspielarchiv
+// Cloudflare Worker: YouTube Feedback & Telegram-Benachrichtigung für Hörspielarchiv
 // Bindings (in wrangler.toml):
 //   - KV Namespace: YT_FEEDBACK
 // Secrets (via `wrangler secret put`):
-//   - RESEND_API_KEY  (https://resend.com — kostenlos bis 3.000 Mails/Monat)
-// Optional Vars:
-//   - NOTIFY_EMAIL    (Standard: pdi@tuta.io)
-//   - FROM_EMAIL      (Standard: Hörspielarchiv <onboarding@resend.dev>)
+//   - TELEGRAM_BOT_TOKEN  (von @BotFather)
+//   - TELEGRAM_CHAT_ID    (deine Chat-ID, z. B. über @userinfobot)
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -21,22 +19,15 @@ function json(data, status = 200) {
   });
 }
 
-function escapeHtml(str) {
-  return String(str || '').replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  }[c]));
-}
+async function sendTelegramNotification(env, payload) {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  const chatId = env.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) return { sent: false, reason: 'telegram_not_configured' };
 
-async function sendNotificationEmail(env, payload) {
-  const apiKey = env.RESEND_API_KEY;
-  if (!apiKey) return { sent: false, reason: 'no_api_key' };
-
-  const toEmail = env.NOTIFY_EMAIL || 'pdi@tuta.io';
-  const fromEmail = env.FROM_EMAIL || 'Hörspielarchiv <onboarding@resend.dev>';
   const isBroken = payload.status === 'broken';
-  const subject = isBroken
-    ? `[Hörspielarchiv] Defekt gemeldet: ${payload.title}`
-    : `[Hörspielarchiv] Neue Notiz: ${payload.title}`;
+  const header = isBroken
+    ? `❌ Defekt gemeldet: ${payload.title}`
+    : `💬 Neue Notiz: ${payload.title}`;
 
   const statusLabel = isBroken
     ? 'Funktioniert nicht'
@@ -44,33 +35,26 @@ async function sendNotificationEmail(env, payload) {
       ? 'Funktioniert'
       : 'Notiz';
 
-  const html = `
-    <div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.5;color:#111;">
-      <h2 style="margin:0 0 12px;">${escapeHtml(subject)}</h2>
-      <p><strong>Folge / Hörbuch:</strong> ${escapeHtml(payload.title)}</p>
-      <p><strong>Status:</strong> ${escapeHtml(statusLabel)}</p>
-      ${payload.url ? `<p><strong>YouTube:</strong> <a href="${escapeHtml(payload.url)}">${escapeHtml(payload.url)}</a></p>` : ''}
-      ${payload.note ? `<p><strong>Notiz:</strong><br>${escapeHtml(payload.note).replace(/\n/g, '<br>')}</p>` : ''}
-      <p style="color:#666;font-size:12px;margin-top:16px;">ID: ${escapeHtml(payload.id)} · ${escapeHtml(payload.createdAt)}</p>
-    </div>
-  `;
+  const lines = [
+    header,
+    `Status: ${statusLabel}`,
+  ];
+  if (payload.note) lines.push(`Notiz: ${payload.note}`);
+  if (payload.url) lines.push(`YouTube: ${payload.url}`);
+  lines.push(`ID: ${payload.id}`);
 
   try {
-    const resp = await fetch('https://api.resend.com/emails', {
+    const resp = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        from: fromEmail,
-        to: [toEmail],
-        subject,
-        html,
+        chat_id: chatId,
+        text: lines.join('\n'),
+        disable_web_page_preview: true,
       }),
     });
     if (!resp.ok) {
-      return { sent: false, reason: `resend_http_${resp.status}` };
+      return { sent: false, reason: `telegram_http_${resp.status}` };
     }
     return { sent: true };
   } catch (err) {
@@ -142,14 +126,14 @@ export default {
 
       await env.YT_FEEDBACK.put('all_feedback', JSON.stringify(all));
 
-      let emailResult = { sent: false, reason: 'not_needed' };
+      let notifyResult = { sent: false, reason: 'not_needed' };
       if (status === 'broken' || note) {
-        emailResult = await sendNotificationEmail(env, {
+        notifyResult = await sendTelegramNotification(env, {
           id, title, url: ytUrl, status, note, createdAt
         });
       }
 
-      return json({ ok: true, id, item: entry, email: emailResult });
+      return json({ ok: true, id, item: entry, notified: notifyResult });
     }
 
     return json({ error: 'Method not allowed' }, 405);
